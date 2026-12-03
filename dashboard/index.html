@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kubernetes RCA</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101418;
+      --panel: #1b232c;
+      --line: #2c3844;
+      --text: #e7edf2;
+      --muted: #93a1af;
+      --nominal: #3cba8b;
+      --watch: #d7a441;
+      --incident: #e15d5d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.45 ui-sans-serif, system-ui, sans-serif;
+    }
+    header, main { width: min(1120px, calc(100% - 32px)); margin: 0 auto; }
+    header { padding: 28px 0 8px; display: flex; justify-content: space-between; gap: 16px; align-items: flex-end; }
+    h1 { margin: 0; font-size: 22px; font-weight: 500; letter-spacing: 0; }
+    p { margin: 4px 0 0; color: var(--muted); }
+    .controls { display: flex; gap: 10px; align-items: center; }
+    button, input[type="range"] { font: inherit; }
+    button {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    input[type="range"] { width: 160px; }
+    .summary { display: flex; gap: 18px; color: var(--muted); padding: 8px 0 10px; flex-wrap: wrap; }
+    .issues { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 0 16px; }
+    .issues:empty { display: none; }
+    .issue {
+      border: 1px solid var(--line);
+      border-radius: 99px;
+      padding: 2px 10px;
+      font-size: 13px;
+    }
+    .issue.payment { color: var(--incident); border-color: var(--incident); }
+    .issue.disk { color: var(--watch); border-color: var(--watch); }
+    .summary strong { color: var(--text); font-weight: 500; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 14px 14px 12px;
+      min-height: 220px;
+    }
+    .card[data-severity="INCIDENT"] { border-color: var(--incident); }
+    .card[data-severity="WATCH"] { border-color: var(--watch); }
+    .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+    .service { font-size: 18px; font-weight: 500; }
+    .badge {
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      border: 1px solid var(--line);
+      border-radius: 99px;
+      padding: 2px 8px;
+    }
+    .badge.NOMINAL { color: var(--nominal); }
+    .badge.WATCH { color: var(--watch); }
+    .badge.INCIDENT { color: var(--incident); }
+    .meta, .metrics, .finding { color: var(--muted); margin-top: 6px; }
+    .metrics { display: flex; gap: 12px; }
+    .finding { color: var(--text); }
+    .history { color: var(--muted); margin-top: 8px; font-size: 13px; }
+    .reviewers { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+    .reviewer { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+    .reviewer button { padding: 2px 8px; }
+    .taken { color: var(--nominal); margin-top: 4px; }
+    .label { color: var(--muted); }
+    svg { width: 100%; height: 42px; margin-top: 8px; display: block; }
+    code { color: var(--incident); font-family: ui-monospace, monospace; font-size: 12px; }
+    footer { width: min(1120px, calc(100% - 32px)); margin: 18px auto 32px; color: var(--muted); font-size: 13px; }
+    #deploy { margin: 8px 0 16px; }
+    .deploy-bar { display: flex; gap: 12px; align-items: center; }
+    #deploy-btn, #connect-btn { border-color: var(--nominal); }
+    #deploy-btn:disabled, #connect-btn:disabled { opacity: 0.6; cursor: default; }
+    #conn { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin-top: 12px; }
+    #conn[hidden] { display: none; }
+    #conn label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+    #conn input {
+      font: inherit;
+      color: var(--text);
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 6px 8px;
+    }
+    #deploy-log { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+    #deploy-log:empty { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Kubernetes RCA</h1>
+      <p id="clock">Loading deployments</p>
+    </div>
+    <div class="controls">
+      <button id="play" type="button">Pause</button>
+      <input id="scrub" type="range" min="0" max="1" value="0" aria-label="Window">
+    </div>
+  </header>
+  <main>
+    <section id="deploy">
+      <div class="deploy-bar">
+        <button id="deploy-btn" type="button">Deploy pipeline</button>
+        <button id="connect-btn" type="button">Connect to existing</button>
+        <button id="refresh-btn" type="button">Refresh from cluster</button>
+        <p id="deploy-state">Checking connection</p>
+      </div>
+      <form id="conn"></form>
+      <ol id="deploy-log"></ol>
+    </section>
+    <div class="summary" id="summary"></div>
+    <div class="issues" id="issues"></div>
+    <div class="grid" id="grid"></div>
+  </main>
+  <footer>
+    Each card is one deploy_id on the cluster from quickstart-streamhouse. Deploy submits SQL with that lab's uv run f1-sql.
+  </footer>
+  <script>
+    const grid = document.getElementById("grid");
+    const summary = document.getElementById("summary");
+    const issues = document.getElementById("issues");
+    const clock = document.getElementById("clock");
+    const play = document.getElementById("play");
+    const scrub = document.getElementById("scrub");
+    let frames = [];
+    let index = 0;
+    let timer = null;
+    const overrides = {};
+
+    function spark(series) {
+      const max = 10;
+      const w = 280;
+      const h = 42;
+      const step = series.length < 2 ? w : w / (series.length - 1);
+      const pts = series.map((v, i) => `${(i * step).toFixed(1)},${(h - (Math.min(v, max) / max) * (h - 4) - 2).toFixed(1)}`);
+      return `<svg viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline fill="none" stroke="currentColor" stroke-width="2" points="${pts.join(" ")}"/></svg>`;
+    }
+
+    function historyLine(decisions) {
+      const runs = [];
+      (decisions || []).forEach((item) => {
+        const last = runs[runs.length - 1];
+        const windowNo = item.window + 1;
+        if (last && last.action === item.recommended_action) last.to = windowNo;
+        else runs.push({ from: windowNo, to: windowNo, action: item.recommended_action });
+      });
+      return runs.map((run) => run.from === run.to ? `${run.action} w${run.from}` : `${run.action} w${run.from}–${run.to}`).join(" → ");
+    }
+
+    function mergedReview(dep) {
+      if (!dep.review || !dep.review.needed) return null;
+      const reviewers = dep.review.reviewers.map((person) => {
+        const picked = (overrides[dep.deploy_id] || {})[person.author];
+        if (picked === undefined) return person;
+        return { ...person, verdict: "APPROVE", window: picked };
+      });
+      const approvals = reviewers.filter((person) => person.verdict === "APPROVE");
+      const taken = approvals.sort((a, b) => a.window - b.window)[0] || null;
+      return { reviewers, taken };
+    }
+
+    function reviewBlock(dep) {
+      const review = mergedReview(dep);
+      if (!review) return "";
+      const rows = review.reviewers.map((person) => {
+        const state = person.verdict || "pending";
+        const button = person.verdict
+          ? ""
+          : `<button type="button" data-approve="${dep.deploy_id}" data-author="${person.author}">Approve</button>`;
+        return `<div class="reviewer"><span>${person.author} · ${person.role}</span><span>${state}${button}</span></div>`;
+      }).join("");
+      const status = review.taken
+        ? `Taken by ${review.taken.author} at w${review.taken.window + 1}. First approval is enough.`
+        : "Waiting. Any reviewer can approve.";
+      return `<div class="reviewers">${rows}<div class="taken">${status}</div></div>`;
+    }
+
+    function render() {
+      const frame = frames[index];
+      if (!frame) return;
+      scrub.value = String(index);
+      const counts = { NOMINAL: 0, WATCH: 0, INCIDENT: 0 };
+      frame.deployments.forEach((d) => {
+        if (!d.rca.issue) counts[d.rca.severity] += 1;
+      });
+      const open = frame.deployments.filter((d) => d.rca.issue);
+      const rank = { "Payment issue": 0, "Disk full": 1 };
+      const cards = frame.deployments.slice().sort((a, b) => (rank[a.rca.issue] ?? 9) - (rank[b.rca.issue] ?? 9));
+      clock.textContent = `Window ${frame.window + 1} of ${frames.length} · ${frame.window_start}`;
+      summary.innerHTML = `
+        <span><strong>${frame.deployments.length}</strong> deployments</span>
+        <span><strong>${open.length}</strong> open incidents</span>
+        <span><strong>${counts.WATCH}</strong> watch</span>
+        <span><strong>${counts.NOMINAL}</strong> nominal</span>`;
+      issues.innerHTML = open.map((d) => `
+        <span class="issue ${d.rca.issue === "Disk full" ? "disk" : "payment"}">${d.rca.issue} · ${d.service}</span>`).join("");
+      grid.innerHTML = cards.map((d) => `
+        <article class="card" data-severity="${d.rca.issue === "Disk full" ? "WATCH" : d.rca.severity}">
+          <div class="top">
+            <div class="service">${d.service}</div>
+            <div class="badge ${d.rca.issue === "Disk full" ? "WATCH" : d.rca.severity}">${d.rca.issue || d.rca.severity}</div>
+          </div>
+          <div class="meta">${d.deploy_id} · ${d.version} · ${d.status} · ${d.replicas_ready}/${d.replicas_desired} ready</div>
+          <div class="metrics">
+            ${d.error_rate == null ? "" : `<span>error ${d.error_rate}%</span>`}
+            ${d.latency_p99_ms == null ? "" : `<span>p99 ${d.latency_p99_ms} ms</span>`}
+            ${d.restart_count == null ? "" : `<span>restarts ${d.restart_count}</span>`}
+            ${d.disk_used_pct == null ? "" : `<span>disk ${d.disk_used_pct}%</span>`}
+          </div>
+          ${(d.error_rate_series || []).length ? `<div style="color: var(--${d.rca.severity.toLowerCase()})">${spark(d.error_rate_series)}</div>` : ""}
+          <div class="finding"><span class="label">Hypothesis. </span>${d.rca.hypothesis}</div>
+          <div class="meta">Confidence ${Number(d.rca.confidence || 0).toFixed(2)} · Action ${d.rca.recommended_action}</div>
+          <div class="history">History. ${historyLine(d.decisions)}</div>
+          ${reviewBlock(d)}
+          ${d.sample_error ? `<div class="meta"><code>${d.sample_error}</code></div>` : ""}
+        </article>`).join("");
+    }
+
+    function tick() {
+      index = (index + 1) % frames.length;
+      render();
+    }
+
+    function setPlaying(on) {
+      if (timer) clearInterval(timer);
+      timer = null;
+      play.textContent = on ? "Pause" : "Play";
+      if (on) timer = setInterval(tick, 800);
+    }
+
+    grid.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-approve]");
+      if (!button) return;
+      const deployId = button.dataset.approve;
+      overrides[deployId] = overrides[deployId] || {};
+      overrides[deployId][button.dataset.author] = index;
+      setPlaying(false);
+      render();
+    });
+
+    play.addEventListener("click", () => setPlaying(play.textContent === "Play"));
+    scrub.addEventListener("input", () => {
+      setPlaying(false);
+      index = Number(scrub.value);
+      render();
+    });
+
+    const FIELDS = [
+      ["flink_rest_endpoint", "Flink REST endpoint"],
+      ["organization_id", "Organization id"],
+      ["environment_id", "Environment id"],
+      ["compute_pool_id", "Compute pool id"],
+      ["catalog", "Catalog"],
+      ["database", "Database"],
+      ["flink_api_key", "Flink API key"],
+      ["flink_api_secret", "Flink API secret"],
+      ["kafka_bootstrap", "Kafka bootstrap"],
+      ["kafka_cluster_id", "Kafka cluster id"],
+      ["kafka_api_key", "Kafka API key"],
+      ["kafka_api_secret", "Kafka API secret"],
+    ];
+    const conn = document.getElementById("conn");
+    const deployBtn = document.getElementById("deploy-btn");
+    const connectBtn = document.getElementById("connect-btn");
+    const deployState = document.getElementById("deploy-state");
+    const deployLog = document.getElementById("deploy-log");
+    let configured = false;
+
+    FIELDS.forEach(([name, label]) => {
+      const field = document.createElement("label");
+      field.textContent = label;
+      const input = document.createElement("input");
+      input.id = name;
+      input.name = name;
+      input.autocomplete = "off";
+      input.type = name.endsWith("secret") ? "password" : "text";
+      field.appendChild(input);
+      conn.appendChild(field);
+    });
+
+    function showLog(lines) {
+      deployLog.replaceChildren();
+      (lines || []).forEach((line) => {
+        const item = document.createElement("li");
+        item.textContent = line;
+        deployLog.appendChild(item);
+      });
+    }
+
+    function jobLabel(job) {
+      if (job.error) return job.error;
+      if (job.state === "done") return "Pipeline is running";
+      if (job.state === "connected") return "Connected to the existing deployment";
+      return job.state;
+    }
+
+    function setBusy(busy) {
+      deployBtn.disabled = busy;
+      connectBtn.disabled = busy;
+    }
+
+    function watchDeploy() {
+      fetch("/api/deploy").then((res) => res.json()).then((job) => {
+        deployState.textContent = jobLabel(job);
+        showLog(job.log);
+        setBusy(job.state === "running");
+        if (job.state === "running") setTimeout(watchDeploy, 1000);
+        if (job.state === "done" || job.state === "connected") loadLive();
+      });
+    }
+
+    function refreshConnection() {
+      return fetch("/api/connection").then((res) => res.json()).then((info) => {
+        configured = info.configured;
+        conn.hidden = info.configured;
+        if (info.state === "done") deployState.textContent = "Pipeline is running";
+        else if (info.state === "connected") deployState.textContent = "Connected to the existing deployment";
+        else if (info.configured) {
+          deployState.textContent = `Ready · ${info.catalog} / ${info.database}. Deploy a new pipeline, or connect to the one already there.`;
+        } else if (info.state !== "running") {
+          deployState.textContent = "Add the connection, then deploy a new pipeline or connect to an existing one.";
+        }
+      });
+    }
+
+    function run(mode) {
+      const body = { mode };
+      if (!configured) {
+        FIELDS.forEach(([name]) => { body[name] = document.getElementById(name).value.trim(); });
+      }
+      setBusy(true);
+      fetch("/api/deploy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }).then(async (res) => {
+        const job = await res.json();
+        if (!res.ok) {
+          setBusy(false);
+          deployState.textContent = job.error || "Did not start";
+          showLog(job.log);
+          return;
+        }
+        configured = true;
+        conn.hidden = true;
+        watchDeploy();
+      }).catch(() => {
+        setBusy(false);
+        deployState.textContent = "Did not start";
+      });
+    }
+
+    function showLive(board) {
+      setPlaying(false);
+      play.hidden = true;
+      scrub.hidden = true;
+      if (!board.deployments || !board.deployments.length) {
+        frames = [];
+        grid.replaceChildren();
+        summary.replaceChildren();
+        issues.replaceChildren();
+        clock.textContent = board.error || "Deploy the pipeline on the Confluent cluster, then refresh.";
+        return;
+      }
+      clock.textContent = `Live from ${board.catalog} / ${board.database}`;
+      frames = [{ window: 0, window_start: "Confluent cluster", deployments: board.deployments }];
+      index = 0;
+      scrub.max = "0";
+      render();
+    }
+
+    function loadLive() {
+      clock.textContent = "Reading the Confluent cluster";
+      return fetch("/api/live").then((res) => res.json()).then(showLive).catch(() => {
+        clock.textContent = "Could not read the Confluent cluster.";
+      });
+    }
+
+    deployBtn.addEventListener("click", () => run("deploy"));
+    connectBtn.addEventListener("click", () => run("connect"));
+    document.getElementById("refresh-btn").addEventListener("click", () => loadLive());
+
+    refreshConnection();
+    loadLive();
+  </script>
+</body>
+</html>

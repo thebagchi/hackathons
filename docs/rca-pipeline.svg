@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" role="img" aria-labelledby="pipe-title pipe-desc">
+  <title id="pipe-title">Multi-deployment RCA pipeline</title>
+  <desc id="pipe-desc">Deployment events, pod logs, metrics, and human votes go through Kafka into Flink. Flink scores each deploy_id. The streaming agent writes one finding. The console and the first reviewer approval act on it.</desc>
+  <rect width="1120" height="620" fill="#101418"/>
+  <text x="36" y="40" fill="#e7edf2" font-family="Segoe UI, sans-serif" font-size="22">Multi-deployment RCA pipeline</text>
+  <text x="36" y="64" fill="#93a1af" font-family="Segoe UI, sans-serif" font-size="13">One finding per deploy_id, every 20 seconds. Each deployment keeps its own baseline.</text>
+
+  <!-- column headers -->
+  <g font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">
+    <rect x="28" y="88" width="188" height="32" rx="6" fill="#1b232c" stroke="#2c3844"/>
+    <text x="122" y="109" text-anchor="middle" fill="#e7edf2">1 · Sources</text>
+    <rect x="248" y="88" width="188" height="32" rx="6" fill="#1b232c" stroke="#2c3844"/>
+    <text x="342" y="109" text-anchor="middle" fill="#e7edf2">2 · Kafka</text>
+    <rect x="468" y="88" width="188" height="32" rx="6" fill="#1b232c" stroke="#2c3844"/>
+    <text x="562" y="109" text-anchor="middle" fill="#e7edf2">3 · Flink</text>
+    <rect x="688" y="88" width="188" height="32" rx="6" fill="#1b232c" stroke="#2c3844"/>
+    <text x="782" y="109" text-anchor="middle" fill="#e7edf2">4 · Agent</text>
+    <rect x="908" y="88" width="184" height="32" rx="6" fill="#1b232c" stroke="#2c3844"/>
+    <text x="1000" y="109" text-anchor="middle" fill="#e7edf2">5 · Act</text>
+  </g>
+
+  <g font-family="Segoe UI, sans-serif" font-size="12" fill="#e7edf2">
+    <rect x="28" y="136" width="188" height="44" rx="6" fill="#1b232c" stroke="#3cba8b"/>
+    <text x="122" y="163" text-anchor="middle">deployment_events</text>
+    <rect x="28" y="190" width="188" height="44" rx="6" fill="#1b232c" stroke="#3cba8b"/>
+    <text x="122" y="217" text-anchor="middle">pod_logs</text>
+    <rect x="28" y="244" width="188" height="44" rx="6" fill="#1b232c" stroke="#3cba8b"/>
+    <text x="122" y="271" text-anchor="middle">metrics</text>
+    <rect x="28" y="298" width="188" height="44" rx="6" fill="#1b232c" stroke="#d7a441"/>
+    <text x="122" y="325" text-anchor="middle">human_feedback</text>
+    <text x="122" y="366" text-anchor="middle" fill="#93a1af">rollout, logs, disk, votes</text>
+  </g>
+
+  <g font-family="Segoe UI, sans-serif" font-size="12" fill="#e7edf2">
+    <rect x="248" y="136" width="188" height="206" rx="8" fill="#1b232c" stroke="#2c3844"/>
+    <text x="342" y="168" text-anchor="middle">Four topics</text>
+    <text x="342" y="192" text-anchor="middle" fill="#93a1af">same names as the sources</text>
+    <text x="342" y="224" text-anchor="middle">Key</text>
+    <text x="342" y="246" text-anchor="middle" fill="#3cba8b">deploy_id</text>
+    <text x="342" y="278" text-anchor="middle" fill="#93a1af">rca_findings is written</text>
+    <text x="342" y="298" text-anchor="middle" fill="#93a1af">by the agent, not here</text>
+  </g>
+
+  <g font-family="Segoe UI, sans-serif" font-size="12" fill="#e7edf2">
+    <rect x="468" y="136" width="188" height="44" rx="6" fill="#1b232c" stroke="#2c3844"/>
+    <text x="562" y="163" text-anchor="middle">current_deployments</text>
+    <rect x="468" y="190" width="188" height="44" rx="6" fill="#1b232c" stroke="#2c3844"/>
+    <text x="562" y="217" text-anchor="middle">20s windows</text>
+    <rect x="468" y="244" width="188" height="72" rx="6" fill="#1b232c" stroke="#d7a441"/>
+    <text x="562" y="270" text-anchor="middle">deployment_impact</text>
+    <text x="562" y="290" text-anchor="middle" fill="#d7a441">ML_DETECT_ANOMALIES</text>
+    <text x="562" y="340" text-anchor="middle" fill="#93a1af">error, disk, log volume</text>
+    <text x="562" y="358" text-anchor="middle" fill="#93a1af">one model per deploy_id</text>
+  </g>
+
+  <g font-family="Segoe UI, sans-serif" font-size="12" fill="#e7edf2">
+    <rect x="688" y="136" width="188" height="206" rx="8" fill="#1b232c" stroke="#e15d5d"/>
+    <text x="782" y="164" text-anchor="middle">rca_agent</text>
+    <text x="782" y="184" text-anchor="middle" fill="#93a1af">llm_textgen_model</text>
+    <text x="782" y="214" text-anchor="middle">reads latest_decision</text>
+    <text x="782" y="238" text-anchor="middle">writes rca_findings</text>
+    <text x="782" y="272" text-anchor="middle" fill="#e15d5d">ROLLBACK</text>
+    <text x="782" y="292" text-anchor="middle" fill="#d7a441">CLEANUP · HOLD · WATCH</text>
+    <text x="782" y="312" text-anchor="middle" fill="#3cba8b">NONE</text>
+  </g>
+
+  <g font-family="Segoe UI, sans-serif" font-size="12" fill="#e7edf2">
+    <rect x="908" y="136" width="184" height="44" rx="6" fill="#1b232c" stroke="#3cba8b"/>
+    <text x="1000" y="163" text-anchor="middle">console</text>
+    <rect x="908" y="190" width="184" height="64" rx="6" fill="#1b232c" stroke="#3cba8b"/>
+    <text x="1000" y="214" text-anchor="middle">Priya · Luis · Mina</text>
+    <text x="1000" y="234" text-anchor="middle" fill="#3cba8b">first approval wins</text>
+    <rect x="908" y="264" width="184" height="44" rx="6" fill="#1b232c" stroke="#2c3844"/>
+    <text x="1000" y="291" text-anchor="middle">SQL · Lightning · MCP</text>
+  </g>
+
+  <!-- arrows between columns -->
+  <g stroke="#93a1af" stroke-width="1.5" fill="none">
+    <path d="M216 230 H248" marker-end="url(#a)"/>
+    <path d="M436 230 H468" marker-end="url(#a)"/>
+    <path d="M656 230 H688" marker-end="url(#a)"/>
+    <path d="M876 230 H908" marker-end="url(#a)"/>
+  </g>
+
+  <!-- feedback loop -->
+  <rect x="248" y="400" width="628" height="150" rx="8" fill="#1b232c" stroke="#2c3844"/>
+  <text x="268" y="430" fill="#e7edf2" font-family="Segoe UI, sans-serif" font-size="14">What the next window already knows</text>
+  <g font-family="Segoe UI, sans-serif" font-size="12">
+    <rect x="268" y="448" width="180" height="76" rx="6" fill="#101418" stroke="#2c3844"/>
+    <text x="358" y="476" text-anchor="middle" fill="#e7edf2">latest_decision</text>
+    <text x="358" y="498" text-anchor="middle" fill="#93a1af">last call for this</text>
+    <text x="358" y="514" text-anchor="middle" fill="#93a1af">deploy_id</text>
+
+    <rect x="472" y="448" width="180" height="76" rx="6" fill="#101418" stroke="#2c3844"/>
+    <text x="562" y="476" text-anchor="middle" fill="#e7edf2">rca_findings</text>
+    <text x="562" y="498" text-anchor="middle" fill="#93a1af">full trail, one row</text>
+    <text x="562" y="514" text-anchor="middle" fill="#93a1af">per window</text>
+
+    <rect x="676" y="448" width="180" height="76" rx="6" fill="#101418" stroke="#d7a441"/>
+    <text x="766" y="476" text-anchor="middle" fill="#e7edf2">human_decisions</text>
+    <text x="766" y="498" text-anchor="middle" fill="#93a1af">earliest APPROVE</text>
+    <text x="766" y="514" text-anchor="middle" fill="#93a1af">per deploy_id</text>
+  </g>
+
+  <text x="36" y="590" fill="#93a1af" font-family="Segoe UI, sans-serif" font-size="12">Deploy pipeline creates these statements. Connect to existing only checks current_deployments and rca_findings.</text>
+
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#93a1af"/>
+    </marker>
+  </defs>
+</svg>
