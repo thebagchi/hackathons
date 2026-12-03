@@ -16,11 +16,13 @@ from dashboard.flink_deploy import (
     canonical,
     connect_report,
     f1_sql_command,
+    feedback_row,
     issue_name,
     merge_board,
     missing,
     pipeline,
     split_statements,
+    submission_outcome,
     table_name,
 )
 
@@ -31,6 +33,10 @@ class DeployPlanTest(unittest.TestCase):
         self.assertEqual(
             labels,
             [
+                "sources",
+                "sources",
+                "sources",
+                "sources",
                 "sources",
                 "sources",
                 "sources",
@@ -106,6 +112,42 @@ class DeployPlanTest(unittest.TestCase):
         self.assertEqual(cards["dep-payments-221"]["rca"]["issue"], "Payment issue")
         self.assertEqual(cards["dep-search-15"]["rca"]["issue"], "Disk full")
         self.assertEqual(cards["dep-payments-221"]["review"]["taken_by"]["author"], "Priya")
+        self.assertEqual(cards["dep-payments-221"]["review"]["taken_by"]["action"], "ROLLBACK")
+        self.assertEqual(
+            [person["author"] for person in cards["dep-search-15"]["review"]["reviewers"]],
+            ["Priya", "Luis", "Mina"],
+        )
+        self.assertIsNone(cards["dep-search-15"]["review"]["taken_by"])
+
+    def test_approval_row_is_a_feedback_record(self):
+        from dashboard.flink_deploy import DeployError
+
+        row = feedback_row("dep-search-15", "Luis", "cleanup")
+        self.assertEqual(row["author"], "Luis")
+        self.assertEqual(row["role"], "service owner")
+        self.assertEqual(row["verdict"], "APPROVE")
+        self.assertEqual(row["action"], "CLEANUP")
+        self.assertIn("dep-search-15", row["deploy_id"])
+        with self.assertRaises(DeployError):
+            feedback_row("dep-search-15", "Sam", "ROLLBACK")
+
+    def test_existing_object_does_not_drop_later_statements(self):
+        self.assertEqual(submission_outcome(0, "RUNNING"), "ok")
+        self.assertEqual(submission_outcome(1, "Agent rca_agent already exists in Catalog"), "skip")
+        self.assertEqual(submission_outcome(1, "FAILED: Encountered TIMESTAMP_DIFF"), "fail")
+        decided = {
+            row["deploy_id"]: row
+            for row in merge_board(
+                [],
+                [
+                    {"deploy_id": "dep-payments-221", "service": "payments", "severity": "WATCH", "recommended_action": "HOLD", "hypothesis": "later", "confidence": 0.4, "decided_at": "2026-12-03 06:07:39.999"},
+                    {"deploy_id": "dep-payments-221", "service": "payments", "severity": "INCIDENT", "recommended_action": "ROLLBACK", "hypothesis": "earlier", "confidence": 0.9, "decided_at": "2026-12-03 06:05:00.000"},
+                ],
+                [],
+            )
+        }
+        self.assertEqual(decided["dep-payments-221"]["rca"]["recommended_action"], "HOLD")
+        self.assertEqual(decided["dep-payments-221"]["rca"]["issue"], "")
 
     def test_sql_is_submitted_with_the_quickstart_shell(self):
         command = f1_sql_command(QUICKSTART / "docs" / "agentic-pit-decisions" / "sql" / "enrichment_anomaly.sql")

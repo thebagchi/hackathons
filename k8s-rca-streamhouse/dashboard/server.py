@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DASH = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from dashboard.flink_deploy import DeployError, connection, live_board, start, status
+from dashboard.flink_deploy import DeployError, approve, connection, live_board, start, status
 from producer.scenario import build_scenario
 
 SCENARIO = build_scenario()
@@ -25,6 +25,10 @@ SCENARIO = build_scenario()
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DASH), **kwargs)
+
+    def end_headers(self) -> None:
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
 
     def _json(self, code: int, payload: dict) -> None:
         body = json.dumps(payload).encode()
@@ -53,19 +57,39 @@ class Handler(SimpleHTTPRequestHandler):
             self.path = "/index.html"
         return super().do_GET()
 
-    def do_POST(self):
-        path = self.path.split("?", 1)[0]
-        if path != "/api/deploy":
-            self._json(404, {"error": "not found"})
-            return
+    def _body(self) -> dict | None:
         length = int(self.headers.get("Content-Length", "0") or "0")
         raw = self.rfile.read(length) if length else b""
         try:
             payload = json.loads(raw.decode() or "{}")
         except json.JSONDecodeError:
             self._json(400, {"error": "expected JSON"})
+            return None
+        return payload if isinstance(payload, dict) else {}
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/api/approve":
+            body = self._body()
+            if body is None:
+                return
+            try:
+                row = approve(
+                    str(body.get("deploy_id") or ""),
+                    str(body.get("author") or ""),
+                    str(body.get("action") or ""),
+                )
+            except DeployError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, {"ok": True, "approval": row})
             return
-        body = payload if isinstance(payload, dict) else {}
+        if path != "/api/deploy":
+            self._json(404, {"error": "not found"})
+            return
+        body = self._body()
+        if body is None:
+            return
         try:
             start(body, mode=str(body.get("mode") or "deploy"))
         except DeployError as exc:

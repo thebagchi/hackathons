@@ -176,7 +176,23 @@
       return { reviewers, taken };
     }
 
+    function liveReview(dep) {
+      const review = dep.review;
+      if (!review || !review.needed) return "";
+      if (review.taken_by) {
+        const action = review.taken_by.action ? ` · ${review.taken_by.action}` : "";
+        return `<div class="reviewers"><div class="taken">Taken by ${review.taken_by.author}${action}. First approval is enough.</div></div>`;
+      }
+      const rows = review.reviewers.map((person) => `
+        <div class="reviewer"><span>${person.author} · ${person.role}</span><span>
+          <button type="button" data-approve="${dep.deploy_id}" data-author="${person.author}" data-action="ROLLBACK">Rollback</button>
+          <button type="button" data-approve="${dep.deploy_id}" data-author="${person.author}" data-action="CLEANUP">Clean up</button>
+        </span></div>`).join("");
+      return `<div class="reviewers">${rows}<div class="taken">First approval is enough.</div></div>`;
+    }
+
     function reviewBlock(dep) {
+      if (frames[index] && frames[index].live) return liveReview(dep);
       const review = mergedReview(dep);
       if (!review) return "";
       const rows = review.reviewers.map((person) => {
@@ -198,12 +214,16 @@
       scrub.value = String(index);
       const counts = { NOMINAL: 0, WATCH: 0, INCIDENT: 0 };
       frame.deployments.forEach((d) => {
-        if (!d.rca.issue) counts[d.rca.severity] += 1;
+        if (!d.rca.issue && Object.prototype.hasOwnProperty.call(counts, d.rca.severity)) {
+          counts[d.rca.severity] += 1;
+        }
       });
       const open = frame.deployments.filter((d) => d.rca.issue);
       const rank = { "Payment issue": 0, "Disk full": 1 };
       const cards = frame.deployments.slice().sort((a, b) => (rank[a.rca.issue] ?? 9) - (rank[b.rca.issue] ?? 9));
-      clock.textContent = `Window ${frame.window + 1} of ${frames.length} · ${frame.window_start}`;
+      clock.textContent = frame.live
+        ? `Live · ${frame.window_start}`
+        : `Window ${frame.window + 1} of ${frames.length} · ${frame.window_start}`;
       summary.innerHTML = `
         <span><strong>${frame.deployments.length}</strong> deployments</span>
         <span><strong>${open.length}</strong> open incidents</span>
@@ -248,9 +268,35 @@
     grid.addEventListener("click", (event) => {
       const button = event.target.closest("[data-approve]");
       if (!button) return;
+      const frame = frames[index];
       const deployId = button.dataset.approve;
+      const author = button.dataset.author;
+      if (frame && frame.live) {
+        const dep = frame.deployments.find((item) => item.deploy_id === deployId);
+        const action = button.dataset.action;
+        button.disabled = true;
+        fetch("/api/approve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ deploy_id: deployId, author, action }),
+        }).then((res) => res.json().then((body) => ({ ok: res.ok, body }))).then(({ ok, body }) => {
+          if (!ok || body.error) {
+            clock.textContent = (body && body.error) || "Could not record the approval.";
+            button.disabled = false;
+            return;
+          }
+          if (dep && !dep.review.taken_by) {
+            dep.review.taken_by = { author, role: "", verdict: "APPROVE", action, window: 0 };
+          }
+          render();
+        }).catch(() => {
+          clock.textContent = "Could not record the approval.";
+          button.disabled = false;
+        });
+        return;
+      }
       overrides[deployId] = overrides[deployId] || {};
-      overrides[deployId][button.dataset.author] = index;
+      overrides[deployId][author] = index;
       setPlaying(false);
       render();
     });
@@ -379,8 +425,12 @@
         clock.textContent = board.error || "Deploy the pipeline on the Confluent cluster, then refresh.";
         return;
       }
-      clock.textContent = `Live from ${board.catalog} / ${board.database}`;
-      frames = [{ window: 0, window_start: "Confluent cluster", deployments: board.deployments }];
+      frames = [{
+        window: 0,
+        live: true,
+        window_start: `${board.catalog} / ${board.database}`,
+        deployments: board.deployments,
+      }];
       index = 0;
       scrub.max = "0";
       render();

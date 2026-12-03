@@ -1,9 +1,13 @@
--- One current row per deploy_id. LAST_VALUE follows event time, so a new
--- rollout event updates only that deployment.
+-- One current row per deploy_id, and one changelog version per rollout event.
 -- Leave this statement running.
 --
--- COALESCE makes the key non-null. This pool rejects an upsert primary key
--- when the grouped column is still typed as nullable.
+-- A GROUP BY would fold every event for a deploy_id into a single version at
+-- the final timestamp. The temporal join in deployment_impact would then see
+-- only that last version and drop the earlier windows, so the anomaly model
+-- would train on the tail and never flag the spike.
+--
+-- Each source event is its own upsert. COALESCE makes the key non-null. This
+-- pool rejects an upsert primary key when the grouped column is still nullable.
 
 CREATE TABLE `current_deployments` (
   `deploy_id` STRING,
@@ -26,15 +30,14 @@ WITH (
 ) AS
 SELECT
   COALESCE(deploy_id, 'unknown') AS deploy_id,
-  LAST_VALUE(service) AS service,
-  LAST_VALUE(namespace) AS namespace,
-  LAST_VALUE(version) AS version,
-  LAST_VALUE(previous_version) AS previous_version,
-  LAST_VALUE(cluster) AS cluster,
-  LAST_VALUE(event_type) AS status,
-  LAST_VALUE(replicas_desired) AS replicas_desired,
-  LAST_VALUE(replicas_ready) AS replicas_ready,
-  LAST_VALUE(event_time) AS updated_at
+  service,
+  namespace,
+  version,
+  previous_version,
+  cluster,
+  event_type AS status,
+  replicas_desired,
+  replicas_ready,
+  event_time AS updated_at
 FROM `deployment_events`
-WHERE deploy_id IS NOT NULL
-GROUP BY deploy_id;
+WHERE deploy_id IS NOT NULL;

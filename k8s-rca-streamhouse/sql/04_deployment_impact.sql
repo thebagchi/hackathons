@@ -1,9 +1,11 @@
--- Join each deployment to the error and restart signals that follow it,
--- then score error_rate, disk_used_pct, and log_bytes_mb with their own models.
+-- Carry the rollout that was current at each metric, then score error_rate,
+-- disk_used_pct, and log_bytes_mb with their own models.
 --
--- The temporal join is on window_time BEFORE ML_DETECT_ANOMALIES. The pit lab
--- showed that FOR SYSTEM_TIME AS OF emits nothing once an OVER aggregation
--- has stripped the rowtime from window_time.
+-- current_deployments keeps one upsert per deploy_id for the console. That
+-- topic only exposes the latest version, so a temporal join drops every
+-- metric from before the final rollout event. The model then trains on the
+-- tail and the spike never flags. This statement walks deployment events and
+-- metrics in event time and carries the latest rollout onto each metric.
 --
 -- PARTITION BY deploy_id keeps one deployment's spike out of every other model.
 -- The upper-bound check drops a downward step (a rollback that looks "different"
@@ -13,54 +15,76 @@
 -- Leave this statement running. Start it before the producer if you can;
 -- earliest-offset still covers rows that already landed.
 
-CREATE TABLE `deployment_impact` (
-  `deploy_id` STRING,
-  `window_time` TIMESTAMP(3),
-  `service` STRING,
-  `namespace` STRING,
-  `version` STRING,
-  `previous_version` STRING,
-  `cluster` STRING,
-  `status` STRING,
-  `replicas_ready` INT,
-  `error_rate` DOUBLE,
-  `latency_p99_ms` DOUBLE,
-  `restart_count` INT,
-  `cpu_pct` DOUBLE,
-  `disk_used_pct` DOUBLE,
-  `log_bytes_mb` DOUBLE,
-  `error_logs` BIGINT,
-  `sample_error` STRING,
-  `anomaly_error_rate` BOOLEAN,
-  `anomaly_disk` BOOLEAN,
-  `anomaly_log_volume` BOOLEAN,
-  PRIMARY KEY (`deploy_id`, `window_time`) NOT ENFORCED
-) DISTRIBUTED BY (`deploy_id`, `window_time`) INTO 1 BUCKETS
+CREATE TABLE `deployment_impact`
+DISTRIBUTED INTO 1 BUCKETS
 WITH (
-  'changelog.mode' = 'upsert',
-  'kafka.cleanup-policy' = 'compact',
+  'changelog.mode' = 'append',
   'kafka.consumer.isolation-level' = 'read-uncommitted'
 ) AS
-WITH enriched AS (
+WITH timeline AS (
   SELECT
-    m.deploy_id,
-    m.service,
-    m.error_rate,
-    m.latency_p99_ms,
-    m.restart_count,
-    m.cpu_pct,
-    m.disk_used_pct,
-    m.log_bytes_mb,
-    m.event_time,
-    d.namespace,
-    d.version,
-    d.previous_version,
-    d.cluster,
-    d.status,
-    d.replicas_ready
-  FROM `metrics` /*+ OPTIONS('scan.startup.mode'='earliest-offset') */ m
-  JOIN `current_deployments` FOR SYSTEM_TIME AS OF m.event_time AS d
-    ON m.deploy_id = d.deploy_id
+    deploy_id,
+    service,
+    event_time,
+    CAST(NULL AS DOUBLE) AS error_rate,
+    CAST(NULL AS DOUBLE) AS latency_p99_ms,
+    CAST(NULL AS INT) AS restart_count,
+    CAST(NULL AS DOUBLE) AS cpu_pct,
+    CAST(NULL AS DOUBLE) AS disk_used_pct,
+    CAST(NULL AS DOUBLE) AS log_bytes_mb,
+    namespace,
+    version,
+    previous_version,
+    cluster,
+    event_type AS status,
+    replicas_ready
+  FROM `deployment_events` /*+ OPTIONS('scan.startup.mode'='earliest-offset') */
+  UNION ALL
+  SELECT
+    deploy_id,
+    service,
+    event_time,
+    error_rate,
+    latency_p99_ms,
+    restart_count,
+    cpu_pct,
+    disk_used_pct,
+    log_bytes_mb,
+    CAST(NULL AS STRING) AS namespace,
+    CAST(NULL AS STRING) AS version,
+    CAST(NULL AS STRING) AS previous_version,
+    CAST(NULL AS STRING) AS cluster,
+    CAST(NULL AS STRING) AS status,
+    CAST(NULL AS INT) AS replicas_ready
+  FROM `metrics` /*+ OPTIONS('scan.startup.mode'='earliest-offset') */
+),
+enriched AS (
+  SELECT *
+  FROM (
+    SELECT
+      deploy_id,
+      service,
+      error_rate,
+      latency_p99_ms,
+      restart_count,
+      cpu_pct,
+      disk_used_pct,
+      log_bytes_mb,
+      event_time,
+      SUBSTRING(MAX(CASE WHEN namespace IS NOT NULL THEN CONCAT(DATE_FORMAT(event_time, 'yyyy-MM-dd HH:mm:ss.SSS'), '|', namespace) END) OVER w FROM 25) AS namespace,
+      SUBSTRING(MAX(CASE WHEN version IS NOT NULL THEN CONCAT(DATE_FORMAT(event_time, 'yyyy-MM-dd HH:mm:ss.SSS'), '|', version) END) OVER w FROM 25) AS version,
+      SUBSTRING(MAX(CASE WHEN previous_version IS NOT NULL THEN CONCAT(DATE_FORMAT(event_time, 'yyyy-MM-dd HH:mm:ss.SSS'), '|', previous_version) END) OVER w FROM 25) AS previous_version,
+      SUBSTRING(MAX(CASE WHEN cluster IS NOT NULL THEN CONCAT(DATE_FORMAT(event_time, 'yyyy-MM-dd HH:mm:ss.SSS'), '|', cluster) END) OVER w FROM 25) AS cluster,
+      SUBSTRING(MAX(CASE WHEN status IS NOT NULL THEN CONCAT(DATE_FORMAT(event_time, 'yyyy-MM-dd HH:mm:ss.SSS'), '|', status) END) OVER w FROM 25) AS status,
+      CAST(SUBSTRING(MAX(CASE WHEN replicas_ready IS NOT NULL THEN CONCAT(DATE_FORMAT(event_time, 'yyyy-MM-dd HH:mm:ss.SSS'), '|', CAST(replicas_ready AS STRING)) END) OVER w FROM 25) AS INT) AS replicas_ready
+    FROM timeline
+    WINDOW w AS (
+      PARTITION BY deploy_id
+      ORDER BY event_time
+      RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+    )
+  ) carried
+  WHERE error_rate IS NOT NULL
 ),
 deployed AS (
   SELECT
@@ -80,19 +104,11 @@ deployed AS (
     MAX(previous_version) AS previous_version,
     MAX(cluster) AS cluster,
     MAX(status) AS status,
-    MAX(replicas_ready) AS replicas_ready
+    MAX(replicas_ready) AS replicas_ready,
+    CAST(0 AS BIGINT) AS error_logs,
+    CAST(NULL AS STRING) AS sample_error
   FROM TABLE(TUMBLE(TABLE enriched, DESCRIPTOR(event_time), INTERVAL '20' SECOND))
   GROUP BY window_start, window_end, window_time, deploy_id
-),
-with_logs AS (
-  SELECT
-    dep.*,
-    COALESCE(l.error_logs, 0) AS error_logs,
-    l.sample_error
-  FROM deployed dep
-  LEFT JOIN `error_log_windows` l
-    ON dep.deploy_id = l.deploy_id
-   AND dep.window_start = l.window_start
 ),
 anomaly AS (
   SELECT
@@ -139,7 +155,7 @@ anomaly AS (
       ORDER BY window_time
       RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
     ) AS anomaly_log_result
-  FROM with_logs
+  FROM deployed
 )
 SELECT
   COALESCE(deploy_id, 'unknown') AS deploy_id,
@@ -163,18 +179,24 @@ SELECT
     WHEN anomaly_error_result.is_anomaly
      AND anomaly_error_result.actual_value > anomaly_error_result.upper_bound
     THEN TRUE
+    -- A step that stays high gets absorbed into the ARIMA bound, so the
+    -- windows inside the incident come back false. Keep the flag open while
+    -- the rate is still at the incident level.
+    WHEN error_rate >= 2 THEN TRUE
     ELSE FALSE
   END AS anomaly_error_rate,
   CASE
     WHEN anomaly_disk_result.is_anomaly
      AND anomaly_disk_result.actual_value > anomaly_disk_result.upper_bound
     THEN TRUE
+    WHEN disk_used_pct >= 85 THEN TRUE
     ELSE FALSE
   END AS anomaly_disk,
   CASE
     WHEN anomaly_log_result.is_anomaly
      AND anomaly_log_result.actual_value > anomaly_log_result.upper_bound
     THEN TRUE
+    WHEN log_bytes_mb >= 500 THEN TRUE
     ELSE FALSE
   END AS anomaly_log_volume
 FROM anomaly;

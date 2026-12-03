@@ -85,13 +85,13 @@ SELECT
 FROM (
   SELECT
     impact.*,
-    prev.recommended_action AS prior_action,
-    prev.severity AS prior_severity,
-    prev.decided_at AS prior_decided_at,
-    prev.hypothesis AS prior_hypothesis
+    prior.recommended_action AS prior_action,
+    prior.severity AS prior_severity,
+    prior.decided_at AS prior_decided_at,
+    prior.hypothesis AS prior_hypothesis
   FROM `deployment_impact` /*+ OPTIONS('scan.startup.mode'='earliest-offset') */ impact
-  LEFT JOIN `latest_decision` FOR SYSTEM_TIME AS OF impact.window_time AS prev
-    ON impact.deploy_id = prev.deploy_id
+  LEFT JOIN `latest_decision` FOR SYSTEM_TIME AS OF impact.`$rowtime` AS prior
+    ON impact.deploy_id = prior.deploy_id
 ) di,
 LATERAL TABLE(AI_RUN_AGENT(
   `rca_agent`,
